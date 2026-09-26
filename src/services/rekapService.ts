@@ -499,7 +499,8 @@ export const processTransaction = async (
         } else if (logType === 'RETUR') {
           // RETUR: Only affects returnStock and its own log. 
           // It does NOT affect currentStock until inspected.
-          updateData.returnStock = increment(totalQuantity);
+          const currentReturnStock = Math.max(0, Number(skuData?.returnStock || 0));
+          updateData.returnStock = currentReturnStock + totalQuantity;
         } else {
           // MASUK and RESTOCK
           updateData.currentStock = increment(totalQuantity);
@@ -659,7 +660,7 @@ export const deleteTransaction = async (type: TransactionType, logId: string) =>
       return;
     }
 
-    const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(warehouseId, skuId);
+    const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(warehouseId, skuId, data.skuName);
     
     // Safety check: if internalSkuId is null, we can't update summaries or SKU docs safely
     if (!internalSkuId) {
@@ -773,11 +774,13 @@ export const deleteTransaction = async (type: TransactionType, logId: string) =>
         // RETUR: Only affects returnStock (and brokenStock if it was an auto-processed one)
         if (data.isAutoProcessed) {
            // If it came from a KELUAR (Rusak) item
-           updateData.brokenStock = increment(-quantity);
+           const currentBrokenStock = Math.max(0, Number(skuSnap.data()?.brokenStock || 0));
+           updateData.brokenStock = Math.max(0, currentBrokenStock - quantity);
            // Note: The original KELUAR that caused this usually stays. 
            // Deleting the shadow RETUR just removes it from the inspection list and broken pool.
         } else {
-           updateData.returnStock = increment(-quantity);
+           const currentReturnStock = Math.max(0, Number(skuSnap.data()?.returnStock || 0));
+           updateData.returnStock = Math.max(0, currentReturnStock - quantity);
         }
         // RETUR does not affect currentStock or summaries in our updated logic
       } else if (data.type === 'KOREKSI') {
@@ -936,14 +939,20 @@ export const inspectRetur = async (
 
     let remainingToConsume = data.quantity;
     let originalLog: any = {};
+    let totalRemainingInLogs = 0;
 
     for (const logDoc of logsDocs) {
-      if (remainingToConsume <= 0) break;
-
       const logData = logDoc.data();
+      if (logData.isAutoProcessed) continue;
+
+      const logQty = Number(logData.quantity || 0);
+      if (remainingToConsume <= 0) {
+        totalRemainingInLogs += logQty;
+        continue;
+      }
+
       if (Object.keys(originalLog).length === 0) originalLog = logData;
 
-      const logQty = logData.quantity || 0;
       if (logQty <= remainingToConsume) {
         // Consume whole log
         batch.delete(logDoc.ref);
@@ -954,13 +963,14 @@ export const inspectRetur = async (
           quantity: increment(-remainingToConsume),
           updatedAt: now
         });
+        totalRemainingInLogs += (logQty - remainingToConsume);
         remainingToConsume = 0;
       }
     }
 
     const updateData: any = {
       lastUpdated: now,
-      returnStock: increment(-data.quantity)
+      returnStock: Math.max(0, totalRemainingInLogs)
     };
 
     const dateStr = originalLog.date || new Date().toISOString().split('T')[0];

@@ -345,17 +345,30 @@ const DataRetur: React.FC = () => {
   };
 
   const summaryData = skus
-    .filter(sku => (sku.returnStock || 0) > 0)
     .map(sku => {
-      const skuLogs = logs.filter(log => log.skuId === sku.id);
+      const skuCode = (sku.id || '').trim().toUpperCase();
+      const sameCodeSkus = skus.filter(s => (s.id || '').trim().toUpperCase() === skuCode);
+      const skuLogs = logs.filter(log => {
+        if ((log as any).isAutoProcessed) return false;
+        const logCode = (log.skuId || '').trim().toUpperCase();
+        if (logCode !== skuCode) return false;
+        if (sameCodeSkus.length > 1 && log.skuName && sku.name) {
+          return log.skuName.trim().toLowerCase() === sku.name.trim().toLowerCase();
+        }
+        return true;
+      });
+      const logsTotalQty = skuLogs.reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+      const totalQty = skuLogs.length > 0 ? logsTotalQty : Math.max(0, sku.returnStock || 0);
       return {
+        internalId: sku.internalId,
         skuId: sku.id,
         skuName: sku.name,
-        totalQty: sku.returnStock || 0,
-        count: skuLogs.length || 1,
+        totalQty,
+        count: skuLogs.length || (totalQty > 0 ? 1 : 0),
         logIds: skuLogs.map(l => l.id)
       };
     })
+    .filter(item => item.totalQty > 0)
     .sort((a, b) => b.totalQty - a.totalQty);
 
   // Pagination for Input subtab (Activity Stream)
@@ -1090,12 +1103,12 @@ const DataRetur: React.FC = () => {
                             </td>
                           </tr>
                         ) : summaryData.map(item => (
-                          <tr key={item.skuId} className="hover:bg-slate-50 transition-colors group">
+                          <tr key={item.internalId || item.skuId} className="hover:bg-slate-50 transition-colors group">
                             <td className="px-6 py-5">
                               <div className="flex flex-col">
                                 <span className="text-[14px] font-bold font-mono text-[#3703ff] tracking-wider uppercase leading-none mb-1">#{item.skuId}</span>
                                 <span className="text-xs font-black text-slate-500 uppercase group-hover:text-rose-600 transition-colors leading-tight">
-                                  {skus.find(s => s.id === item.skuId)?.name || item.skuName}
+                                  {item.skuName || skus.find(s => s.id === item.skuId)?.name}
                                 </span>
                               </div>
                             </td>
