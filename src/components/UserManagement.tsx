@@ -28,12 +28,24 @@ const UserManagement: React.FC = () => {
     user: null
   });
 
+  const isMasterEmail = (email?: string) => (email || '').trim().toLowerCase() === 'zaenalabiidinnn@gmail.com';
+
   useEffect(() => {
     const q = query(collection(db, 'users'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      const usersData = snapshot.docs.map(doc => ({
-        ...doc.data()
-      })) as UserProfile[];
+      const usersData = snapshot.docs.map(docSnap => {
+        const data = docSnap.data();
+        if (isMasterEmail(data.email) && data.role !== 'ADMIN') {
+          updateDoc(doc(db, 'users', docSnap.id), { role: 'ADMIN' }).catch((err) => {
+            console.error("Error auto-promoting master admin:", err);
+          });
+          return { ...data, uid: data.uid || docSnap.id, role: 'ADMIN' } as UserProfile;
+        }
+        return {
+          ...data,
+          uid: data.uid || docSnap.id
+        } as UserProfile;
+      });
       setUsers(usersData);
       setLoading(false);
     }, (error) => {
@@ -46,12 +58,15 @@ const UserManagement: React.FC = () => {
   }, []);
 
   const toggleRole = async (user: UserProfile) => {
+    if (isMasterEmail(user.email)) {
+      return;
+    }
     setConfirmModal({ show: true, type: 'ROLE', user });
   };
 
   const confirmToggleRole = async () => {
     const user = confirmModal.user;
-    if (!user) return;
+    if (!user || isMasterEmail(user.email)) return;
 
     const newRole = user.role === 'ADMIN' ? 'STAFF' : 'ADMIN';
     setConfirmModal({ ...confirmModal, show: false });
@@ -159,15 +174,22 @@ const UserManagement: React.FC = () => {
               <div className="flex items-center gap-3">
                 <button
                   onClick={() => toggleRole(user)}
-                  disabled={isUpdating === user.uid}
+                  disabled={isUpdating === user.uid || isMasterEmail(user.email)}
                   className={`flex-1 py-4 rounded-2xl font-black uppercase text-xs tracking-widest transition-all flex items-center justify-center gap-3 ${
-                    user.role === 'ADMIN'
+                    isMasterEmail(user.email)
+                      ? 'bg-indigo-50 text-indigo-600 cursor-not-allowed border-2 border-indigo-100'
+                      : user.role === 'ADMIN'
                       ? 'border-2 border-slate-100 text-slate-400 hover:bg-red-50 hover:border-red-100 hover:text-red-500'
                       : 'bg-indigo-600 text-white shadow-xl shadow-indigo-100 hover:bg-slate-900'
                   }`}
                 >
                   {isUpdating === user.uid ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : isMasterEmail(user.email) ? (
+                    <>
+                      <ShieldCheck className="w-4 h-4" />
+                      Master Admin
+                    </>
                   ) : (
                     <>
                       {user.role === 'ADMIN' ? (
@@ -185,7 +207,7 @@ const UserManagement: React.FC = () => {
                   )}
                 </button>
 
-                {user.uid !== auth.currentUser?.uid && (
+                {user.uid !== auth.currentUser?.uid && !isMasterEmail(user.email) && (
                   <button
                     onClick={() => handleDeleteUser(user)}
                     disabled={isUpdating === user.uid}

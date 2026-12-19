@@ -223,6 +223,9 @@ const DataRetur: React.FC = () => {
   };
 
   useEffect(() => {
+    setSelectedSku('');
+    setSkuAction(null);
+    setInspectingItem(null);
     if (!activeWarehouse) return;
 
     const unsubSkus = onSnapshot(query(collection(db, 'skus'), where('warehouseId', '==', activeWarehouse.id)), (snap) => {
@@ -290,6 +293,7 @@ const DataRetur: React.FC = () => {
     try {
       await processTransaction('RETUR', {
         skuId: selectedSkuData?.id || selectedSku,
+        internalSkuId: selectedSkuData?.internalId || selectedSku,
         skuName: selectedSkuData?.name,
         quantity,
         receiptId: documentNo,
@@ -317,6 +321,7 @@ const DataRetur: React.FC = () => {
     try {
       await inspectRetur({
         skuId: inspectingItem.skuId,
+        internalSkuId: (inspectingItem as any).internalId,
         skuName: inspectingItem.skuName,
         quantity: inspectQuantity,
         target,
@@ -1316,6 +1321,7 @@ const DataRetur: React.FC = () => {
                            if (skuAction.type === 'HOLD') {
                               await releaseFromHold({
                                 skuId: skuAction.sku.id,
+                                internalSkuId: skuAction.sku.internalId,
                                 skuName: skuAction.sku.name,
                                 warehouseId: activeWarehouse.id,
                                 quantity: actionQuantity,
@@ -1324,6 +1330,7 @@ const DataRetur: React.FC = () => {
                            } else if ((skuAction.type as string) === 'RUSAK_RELEASE') {
                               await releaseFromBroken({
                                 skuId: skuAction.sku.id,
+                                internalSkuId: skuAction.sku.internalId,
                                 skuName: skuAction.sku.name,
                                 warehouseId: activeWarehouse.id,
                                 quantity: actionQuantity,
@@ -1332,6 +1339,7 @@ const DataRetur: React.FC = () => {
                            } else {
                               await disposeBrokenStock({
                                 skuId: skuAction.sku.id,
+                                internalSkuId: skuAction.sku.internalId,
                                 skuName: skuAction.sku.name,
                                 warehouseId: activeWarehouse.id,
                                 quantity: actionQuantity

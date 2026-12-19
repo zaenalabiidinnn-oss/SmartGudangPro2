@@ -85,6 +85,7 @@ const DataScan: React.FC = () => {
   };
 
   useEffect(() => {
+    setSelectedSku('');
     if (!activeWarehouse) return;
 
     const unsubSkus = onSnapshot(query(collection(db, 'skus'), where('warehouseId', '==', activeWarehouse.id)), (snap) => {
@@ -197,6 +198,7 @@ const DataScan: React.FC = () => {
 
       await processTransaction('SCAN', {
         skuId: logicalSkuId,
+        internalSkuId: selectedSkuData?.internalId || selectedSku,
         skuName: skuName,
         quantity,
         receiptId,
@@ -334,6 +336,8 @@ const DataScan: React.FC = () => {
 
             await processTransaction('SCAN', {
               skuId: skuCode,
+              internalSkuId: skuDocSnap.id,
+              skuName: skuDocData?.name,
               quantity: qty,
               receiptId: receiptId,
               date: date,

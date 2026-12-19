@@ -10,7 +10,7 @@ import {
   updateProfile
 } from 'firebase/auth';
 import { auth, db } from './lib/firebase';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
+import { doc, setDoc, getDoc, onSnapshot } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from './lib/errorHandlers';
 import { WarehouseProvider, useWarehouse } from './contexts/WarehouseContext';
 import Navbar from './components/Navbar';
@@ -40,26 +40,37 @@ function AppContent() {
   const [authLoading, setAuthLoading] = useState(false);
 
   const { activeWarehouse, loading: warehouseLoading } = useWarehouse();
-  const isMasterAdmin = user?.email === 'zaenalabiidinnn@gmail.com';
+  const isMasterAdmin = (user?.email || '').trim().toLowerCase() === 'zaenalabiidinnn@gmail.com';
+  const effectiveRole = isMasterAdmin ? 'ADMIN' : role;
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (u) => {
+    let unsubProfile: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, async (u) => {
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
+
       if (u) {
-        // Fetch user profile
+        const isBootstrapAdmin = (u.email || '').trim().toLowerCase() === 'zaenalabiidinnn@gmail.com';
+        if (isBootstrapAdmin) {
+          setRole('ADMIN');
+        }
+
         try {
-          const profileDoc = await getDoc(doc(db, 'users', u.uid));
-          const isBootstrapAdmin = u.email === 'zaenalabiidinnn@gmail.com';
-          
+          const userRef = doc(db, 'users', u.uid);
+          const profileDoc = await getDoc(userRef);
+
           if (profileDoc.exists()) {
             const userData = profileDoc.data();
             if (isBootstrapAdmin && userData.role !== 'ADMIN') {
-              await setDoc(doc(db, 'users', u.uid), { ...userData, role: 'ADMIN' }, { merge: true });
+              await setDoc(userRef, { ...userData, role: 'ADMIN' }, { merge: true });
               setRole('ADMIN');
             } else {
-              setRole(userData.role);
+              setRole(isBootstrapAdmin ? 'ADMIN' : userData.role);
             }
           } else {
-            // Create profile for new users
             const newProfile = {
               uid: u.uid,
               email: u.email,
@@ -67,21 +78,42 @@ function AppContent() {
               role: isBootstrapAdmin ? 'ADMIN' : 'STAFF',
               createdAt: new Date().toISOString()
             };
-            await setDoc(doc(db, 'users', u.uid), newProfile);
+            await setDoc(userRef, newProfile);
             setRole(newProfile.role);
           }
+
+          unsubProfile = onSnapshot(userRef, async (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data();
+            if (isBootstrapAdmin && data.role !== 'ADMIN') {
+              try {
+                await setDoc(userRef, { role: 'ADMIN' }, { merge: true });
+              } catch (syncErr) {
+                console.error("Error enforcing master admin role:", syncErr);
+              }
+              setRole('ADMIN');
+            } else {
+              setRole(isBootstrapAdmin ? 'ADMIN' : data.role);
+            }
+          });
         } catch (err: any) {
           console.error("Error fetching user role:", err);
           if (err?.code === 'permission-denied') {
             handleFirestoreError(err, OperationType.GET, `users/${u.uid}`);
           }
-          setRole('STAFF');
+          setRole(isBootstrapAdmin ? 'ADMIN' : 'STAFF');
         }
+      } else {
+        setRole(null);
       }
       setUser(u);
       setLoading(false);
     });
-    return unsub;
+
+    return () => {
+      if (unsubProfile) unsubProfile();
+      unsubAuth();
+    };
   }, []);
 
   const handleGoogleLogin = async () => {
@@ -104,6 +136,8 @@ function AppContent() {
         if (!displayName.trim()) throw new Error('Nama harus diisi');
         const userCredential = await createUserWithEmailAndPassword(auth, email, password);
         await updateProfile(userCredential.user, { displayName });
+        const isBootstrapAdmin = (userCredential.user.email || email).trim().toLowerCase() === 'zaenalabiidinnn@gmail.com';
+        const assignedRole = isBootstrapAdmin ? 'ADMIN' : selectedRole;
         
         // Save profile to Firestore
         try {
@@ -111,9 +145,10 @@ function AppContent() {
             uid: userCredential.user.uid,
             email: userCredential.user.email,
             displayName: displayName,
-            role: selectedRole,
+            role: assignedRole,
             createdAt: new Date().toISOString()
-          });
+          }, { merge: true });
+          setRole(assignedRole);
         } catch (err) {
           console.error("Error saving user profile:", err);
           handleFirestoreError(err, OperationType.WRITE, `users/${userCredential.user.uid}`);
@@ -313,7 +348,7 @@ function AppContent() {
         activeTab={activeTab} 
         setActiveTab={setActiveTab} 
         user={user} 
-        role={role} 
+        role={effectiveRole} 
         isMasterAdmin={isMasterAdmin}
         onLogout={handleLogout} 
       />
@@ -327,14 +362,14 @@ function AppContent() {
             exit={{ opacity: 0, y: -10 }}
             transition={{ duration: 0.2, ease: "easeOut" }}
           >
-            {activeTab === 'STOK' && <StokGudang role={role} />}
-            {activeTab === 'STOK_HARIAN' && <StokHarian role={role} />}
+            {activeTab === 'STOK' && <StokGudang role={effectiveRole} />}
+            {activeTab === 'STOK_HARIAN' && <StokHarian role={effectiveRole} />}
             {activeTab === 'SCAN' && <DataScan />}
             {activeTab === 'MASUK' && <DataMasuk />}
             {activeTab === 'KELUAR' && <DataKeluar />}
             {activeTab === 'RETUR' && <DataRetur />}
-            {activeTab === 'HISTORY' && <HistoryLogs role={role} />}
-            {activeTab === 'GUDANG' && (role === 'ADMIN' ? <GudangManagement role={role} /> : <div className="p-12 text-center text-slate-400 font-bold uppercase tracking-widest text-xs">Akses Terbatas: Hanya Admin</div>)}
+            {activeTab === 'HISTORY' && <HistoryLogs role={effectiveRole} />}
+            {activeTab === 'GUDANG' && (effectiveRole === 'ADMIN' ? <GudangManagement role={effectiveRole} /> : <div className="p-12 text-center text-slate-400 font-bold uppercase tracking-widest text-xs">Akses Terbatas: Hanya Admin</div>)}
             {activeTab === 'USERS' && (isMasterAdmin ? <UserManagement /> : <div className="p-12 text-center text-slate-400 font-bold uppercase tracking-widest text-xs">Akses Terbatas: Hanya Master Admin</div>)}
           </motion.div>
         </AnimatePresence>

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { collection, query, onSnapshot, orderBy } from 'firebase/firestore';
+import { collection, query, onSnapshot } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
 import { Warehouse } from '../types';
@@ -37,9 +37,15 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!isAuthenticated) return;
 
     setLoading(true);
-    const q = query(collection(db, 'warehouses'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'warehouses'));
     const unsub = onSnapshot(q, (snap) => {
-      const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Warehouse));
+      const data = snap.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as Warehouse))
+        .sort((a: any, b: any) => {
+          const tA = a.createdAt?.toMillis ? a.createdAt.toMillis() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+          const tB = b.createdAt?.toMillis ? b.createdAt.toMillis() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+          return tB - tA;
+        });
       setWarehouses(data);
       
       setActiveWarehouse(prev => {

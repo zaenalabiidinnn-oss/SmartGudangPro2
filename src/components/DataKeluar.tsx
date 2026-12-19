@@ -76,6 +76,7 @@ const DataKeluar: React.FC = () => {
     .sort((a, b) => b.totalQty - a.totalQty);
 
   useEffect(() => {
+    setSelectedSku('');
     if (!activeWarehouse) return;
 
     const unsubSkus = onSnapshot(query(collection(db, 'skus'), where('warehouseId', '==', activeWarehouse.id)), (snap) => {
@@ -163,6 +164,7 @@ const DataKeluar: React.FC = () => {
     try {
       await processTransaction('KELUAR', {
         skuId: selectedSkuData?.id || selectedSku,
+        internalSkuId: selectedSkuData?.internalId || selectedSku,
         skuName: selectedSkuData?.name,
         quantity,
         receiptId: documentNo,
@@ -178,7 +180,16 @@ const DataKeluar: React.FC = () => {
       setReason('');
       setSelectedCategorySize(null);
     } catch (err) {
-      const msg = 'Gagal memproses data keluar.';
+      let detail = '';
+      if (err instanceof Error && err.message) {
+        try {
+          const parsed = JSON.parse(err.message);
+          detail = parsed.error || err.message;
+        } catch {
+          detail = err.message;
+        }
+      }
+      const msg = detail ? `Gagal memproses data keluar: ${detail}` : 'Gagal memproses data keluar.';
       setError(msg);
       window.alert(msg);
     } finally {

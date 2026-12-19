@@ -168,10 +168,41 @@ export function computeNewDetailedStock(
   return nextDetailedStock;
 }
 
-// Helper to find SKU document by trying both prefixed and non-prefixed ID
-const findSku = async (warehouseId: string, skuId: string, name?: string) => {
-  const cleanId = skuId.trim();
+const normalizeSkuText = (value?: string | null): string =>
+  String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+const extractLogicalSkuId = (docId: string, warehouseId: string, dataId?: string): string => {
+  if (typeof dataId === 'string' && dataId.trim()) {
+    return dataId.trim();
+  }
+  const whPrefix = `${warehouseId}_`;
+  if (docId.startsWith(whPrefix)) {
+    return docId.substring(whPrefix.length);
+  }
+  const parts = docId.split('_');
+  return parts.length > 1 ? parts.slice(1).join('_') : docId;
+};
+
+// Helper to find SKU document by direct internalId, exact combo, legacy ID, or safe normalized match
+const findSku = async (warehouseId: string, skuId: string, name?: string, internalSkuId?: string) => {
+  const cleanId = (skuId || '').trim();
   const cleanName = name?.trim();
+  const cleanInternalId = internalSkuId?.trim();
+  const logicalId = cleanId.startsWith(warehouseId + '_')
+    ? cleanId.substring(warehouseId.length + 1)
+    : cleanId;
+
+  // 0. Direct lookup by exact Firestore document ID when provided by UI callers
+  if (cleanInternalId) {
+    const directRef = doc(db, 'skus', cleanInternalId);
+    const directSnap = await getDoc(directRef);
+    if (directSnap.exists()) {
+      const directData = directSnap.data();
+      if (directData.warehouseId === warehouseId) {
+        return { ref: directRef, snap: directSnap, internalId: directSnap.id };
+      }
+    }
+  }
 
   // 1. If name is provided, try searching for the exact combo first
   // This is the primary way to distinguish SKUs with same ID but different names
@@ -187,20 +218,17 @@ const findSku = async (warehouseId: string, skuId: string, name?: string) => {
     if (!snap.empty) {
       return { ref: snap.docs[0].ref, snap: snap.docs[0], internalId: snap.docs[0].id };
     }
-    
+
     // If name is provided but NOT found, we DO NOT fall back to "ID only" search locally
     // because that would lead to mixing different products with the same SKU ID.
-    // However, we still do the global search as a hint for metadata/consistency
+    // However, we still check normalized (whitespace/case/missing data.id) match in the same warehouse below.
   } else {
     // 2. No name provided: Try prefixed ID (Legacy standard format)
-    const logicalId = cleanId.startsWith(warehouseId + '_') 
-      ? cleanId.substring(warehouseId.length + 1) 
-      : cleanId;
     const internalId = `${warehouseId}_${logicalId}`;
     
     const ref1 = doc(db, 'skus', internalId);
     const snap1 = await getDoc(ref1);
-    if (snap1.exists()) {
+    if (snap1.exists() && snap1.data()?.warehouseId === warehouseId) {
       return { ref: ref1, snap: snap1, internalId };
     }
 
@@ -217,20 +245,53 @@ const findSku = async (warehouseId: string, skuId: string, name?: string) => {
     }
 
     // 4. Try raw ID (Legacy or direct format)
-    const ref2 = doc(db, 'skus', cleanId);
-    const snap2 = await getDoc(ref2);
-    if (snap2.exists()) {
-      const data = snap2.data();
-      if (data.warehouseId === warehouseId) {
-        return { ref: ref2, snap: snap2, internalId: cleanId };
+    if (cleanId) {
+      const ref2 = doc(db, 'skus', cleanId);
+      const snap2 = await getDoc(ref2);
+      if (snap2.exists()) {
+        const data = snap2.data();
+        if (data.warehouseId === warehouseId) {
+          return { ref: ref2, snap: snap2, internalId: cleanId };
+        }
+      }
+    }
+  }
+
+  // 4b. Safe in-warehouse fallback for whitespace, casing differences, or missing `id` field
+  const normLogicalId = normalizeSkuText(logicalId);
+  const normCleanId = normalizeSkuText(cleanId);
+  const normName = normalizeSkuText(cleanName);
+
+  const whSnap = await getDocs(query(collection(db, 'skus'), where('warehouseId', '==', warehouseId)));
+  if (!whSnap.empty) {
+    const idCandidates = whSnap.docs.filter(d => {
+      const dData = d.data();
+      const docLogicalId = extractLogicalSkuId(d.id, warehouseId, dData.id);
+      const normDocLogical = normalizeSkuText(docLogicalId);
+      const normDocDataId = normalizeSkuText(dData.id);
+      const normDocId = normalizeSkuText(d.id);
+      return (
+        normDocLogical === normLogicalId ||
+        normDocDataId === normLogicalId ||
+        normDocId === normCleanId ||
+        normDocId.startsWith(`${normalizeSkuText(warehouseId)}_${normLogicalId}_`)
+      );
+    });
+
+    if (idCandidates.length > 0) {
+      if (cleanName) {
+        const exactNormMatch = idCandidates.find(d => normalizeSkuText(d.data().name) === normName);
+        if (exactNormMatch) {
+          return { ref: exactNormMatch.ref, snap: exactNormMatch, internalId: exactNormMatch.id };
+        }
+      } else {
+        return { ref: idCandidates[0].ref, snap: idCandidates[0], internalId: idCandidates[0].id };
       }
     }
   }
 
   // 5. Global search as fallback/hint (across all warehouses)
-  const logicalIdForGlobal = cleanId.startsWith(warehouseId + '_') 
-    ? cleanId.substring(warehouseId.length + 1) 
-    : cleanId;
+  const logicalIdForGlobal = logicalId;
     
   const globalQ = cleanName 
     ? query(collection(db, 'skus'), where('id', '==', logicalIdForGlobal), where('name', '==', cleanName), limit(1))
@@ -311,8 +372,9 @@ export const buildTransactionId = generateReadableTransactionId;
 
 export const processTransaction = async (
   type: TransactionType,
-  data: {
+  rawData: {
     skuId: string;
+    internalSkuId?: string;
     skuName?: string;
     quantity: number;
     receiptId?: string;
@@ -323,12 +385,13 @@ export const processTransaction = async (
     isBrokenStockKeluar?: boolean;
   }
 ) => {
+  const { internalSkuId: requestedInternalSkuId, ...data } = rawData;
   const batch = writeBatch(db);
   const now = serverTimestamp();
   
   try {
     // 1. SKU document lookup
-    let { ref: skuRef, snap: skuSnap, internalId: internalSkuId, isGlobalMatch } = await findSku(data.warehouseId, data.skuId, data.skuName);
+    let { ref: skuRef, snap: skuSnap, internalId: internalSkuId, isGlobalMatch } = await findSku(data.warehouseId, data.skuId, data.skuName, requestedInternalSkuId);
     
     // Auto-create SKU placeholder if it's an inbound transaction and it exists elsewhere
     // Or even if it's new, we allow creating it if it's a RETUR/MASUK
@@ -876,8 +939,9 @@ export const deleteTransaction = async (type: TransactionType, logId: string) =>
 };
 
 export const inspectRetur = async (
-  data: {
+  rawData: {
     skuId: string;
+    internalSkuId?: string;
     skuName?: string;
     warehouseId: string;
     quantity: number;
@@ -887,10 +951,11 @@ export const inspectRetur = async (
     pcsPerCarton?: number;
   }
 ) => {
+  const { internalSkuId: requestedInternalSkuId, ...data } = rawData;
   const batch = writeBatch(db);
   const now = serverTimestamp();
   
-  const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(data.warehouseId, data.skuId, data.skuName);
+  const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(data.warehouseId, data.skuId, data.skuName, requestedInternalSkuId);
 
   if (!skuRef || !skuSnap || !skuSnap.exists()) {
     console.error(`[inspectRetur] SKU MISSING: ${data.skuId} in warehouse ${data.warehouseId}`);
@@ -1069,8 +1134,9 @@ export const inspectRetur = async (
 };
 
 export const releaseFromHold = async (
-  data: {
+  rawData: {
     skuId: string;
+    internalSkuId?: string;
     skuName?: string;
     warehouseId: string;
     quantity: number;
@@ -1078,10 +1144,11 @@ export const releaseFromHold = async (
     pcsPerCarton?: number;
   }
 ) => {
+  const { internalSkuId: requestedInternalSkuId, ...data } = rawData;
   const batch = writeBatch(db);
   const now = serverTimestamp();
   
-  const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(data.warehouseId, data.skuId, data.skuName);
+  const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(data.warehouseId, data.skuId, data.skuName, requestedInternalSkuId);
 
   if (!skuRef || !skuSnap || !skuSnap.exists()) {
     console.error(`[releaseFromHold] SKU MISSING: ${data.skuId} in warehouse ${data.warehouseId}`);
@@ -1158,6 +1225,7 @@ export const releaseFromHold = async (
 export const disposeBrokenStock = async (
   data: {
     skuId: string;
+    internalSkuId?: string;
     skuName?: string;
     warehouseId: string;
     quantity: number;
@@ -1168,6 +1236,7 @@ export const disposeBrokenStock = async (
   // But we make it a dedicated helper for the UI
   return processTransaction('KELUAR', {
     skuId: data.skuId,
+    internalSkuId: data.internalSkuId,
     skuName: data.skuName,
     warehouseId: data.warehouseId,
     quantity: data.quantity,
@@ -1178,8 +1247,9 @@ export const disposeBrokenStock = async (
 };
 
 export const releaseFromBroken = async (
-  data: {
+  rawData: {
     skuId: string;
+    internalSkuId?: string;
     skuName?: string;
     warehouseId: string;
     quantity: number;
@@ -1187,10 +1257,11 @@ export const releaseFromBroken = async (
     pcsPerCarton?: number;
   }
 ) => {
+  const { internalSkuId: requestedInternalSkuId, ...data } = rawData;
   const batch = writeBatch(db);
   const now = serverTimestamp();
   
-  const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(data.warehouseId, data.skuId, data.skuName);
+  const { ref: skuRef, snap: skuSnap, internalId: internalSkuId } = await findSku(data.warehouseId, data.skuId, data.skuName, requestedInternalSkuId);
 
   if (!skuRef || !skuSnap || !skuSnap.exists()) {
     console.error(`[releaseFromBroken] SKU MISSING: ${data.skuId} in warehouse ${data.warehouseId}`);

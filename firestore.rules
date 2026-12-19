@@ -23,15 +23,17 @@ service cloud.firestore {
 
     function isMasterAdmin() {
       return isSignedIn() 
-        && request.auth.token.email == 'zaenalabiidinnn@gmail.com';
+        && 'email' in request.auth.token
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'zaenalabiidinnn@gmail.com';
     }
 
     function isAdmin() {
       return isSignedIn() 
         && (
           (request.auth.token.email_verified == true && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN')
-          || request.auth.token.email == 'zaenalabiidinnn@gmail.com'
-          || request.auth.token.email == 'admin@warehouse.com'
+          || ('email' in request.auth.token && request.auth.token.email != null && request.auth.token.email.lower() == 'zaenalabiidinnn@gmail.com')
+          || ('email' in request.auth.token && request.auth.token.email != null && request.auth.token.email.lower() == 'admin@warehouse.com')
         );
     }
 

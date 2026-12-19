@@ -97,6 +97,7 @@ const DataMasuk: React.FC = () => {
     .sort((a, b) => b.totalQty - a.totalQty);
 
   useEffect(() => {
+    setSelectedSku('');
     if (!activeWarehouse) return;
     const unsubSkus = onSnapshot(query(collection(db, 'skus'), where('warehouseId', '==', activeWarehouse.id)), (snap) => {
       const mappedSkus = snap.docs.map(doc => {
@@ -140,6 +141,7 @@ const DataMasuk: React.FC = () => {
     try {
       await processTransaction('MASUK', {
         skuId: selectedSkuData?.id || selectedSku,
+        internalSkuId: selectedSkuData?.internalId || selectedSku,
         skuName: selectedSkuData?.name,
         quantity,
         receiptId: documentNo,

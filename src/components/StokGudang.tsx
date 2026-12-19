@@ -56,16 +56,18 @@ const StokGudang: React.FC<StokGudangProps> = ({ role }) => {
       return;
     }
 
-    const nameSlug = newSKU.name.toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 50);
-    const internalId = `${activeWarehouse.id}_${newSKU.id}_${nameSlug}`;
+    const cleanId = newSKU.id.trim();
+    const cleanName = newSKU.name.trim();
+    const nameSlug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 50);
+    const internalId = `${activeWarehouse.id}_${cleanId}_${nameSlug}`;
     const initialStock = newSKU.initialBoxes * newSKU.pcsPerCarton;
     const sizeStr = String(newSKU.pcsPerCarton || 1);
 
     try {
       // 1. Create SKU with 0 stock first so processTransaction can find it
       await setDoc(doc(db, 'skus', internalId), {
-        id: newSKU.id,
-        name: newSKU.name,
+        id: cleanId,
+        name: cleanName,
         currentStock: 0,
         threshold: newSKU.threshold,
         pcsPerCarton: newSKU.pcsPerCarton,
@@ -78,8 +80,9 @@ const StokGudang: React.FC<StokGudangProps> = ({ role }) => {
       // 2. If there's initial stock, record as MASUK transaction
       if (initialStock > 0) {
         await processTransaction('MASUK', {
-          skuId: newSKU.id,
-          skuName: newSKU.name,
+          skuId: cleanId,
+          internalSkuId: internalId,
+          skuName: cleanName,
           quantity: initialStock,
           date: new Date().toISOString().split('T')[0],
           warehouseId: activeWarehouse.id,
@@ -253,8 +256,8 @@ const StokGudang: React.FC<StokGudangProps> = ({ role }) => {
 
     try {
       const updatePayload: any = {
-        id: editID,
-        name: editName,
+        id: editID.trim(),
+        name: editName.trim(),
         threshold: editThreshold,
         detailedStock: editDetailedStock,
         currentStock: newTotalStock,
@@ -362,6 +365,7 @@ const StokGudang: React.FC<StokGudangProps> = ({ role }) => {
           if (initialStock > 0) {
             await processTransaction('MASUK', {
               skuId: skuId,
+              internalSkuId: internalId,
               skuName: name, // CRITICAL: supply skuName to distinguish between SKUs with same skuId but different names
               quantity: initialStock,
               date: new Date().toISOString().split('T')[0],
